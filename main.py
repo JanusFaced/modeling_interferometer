@@ -6,56 +6,98 @@ from matplotlib.widgets import Slider, Button
 
 
 # ============================================================
-# FIZEAU VIRTUAL LAB 1.0
-#
-# Простая модель двухволнового интерферометра Физо.
-#
-# Эталонная поверхность: идеальная плоскость.
-# Исследуемая поверхность: плоскость с ошибками формы.
-#
-# Все расчёты выполняются для отражённого света.
+# FIZEAU VIRTUAL LAB 2.0
+# Генератор искусственных оптических поверхностей
 # ============================================================
 
-
 # ------------------------------------------------------------
-# 1. ПАРАМЕТРЫ МОДЕЛИ
+# 1. ОСНОВНЫЕ ПАРАМЕТРЫ
 # ------------------------------------------------------------
 
-WAVELENGTH = 632.8e-9    # Длина волны лазера, м
-DIAMETER = 20e-3         # Диаметр исследуемой области, м
-N = 180                  # Количество точек по каждой координате
+WAVELENGTH = 632.8e-9
+DIAMETER = 20e-3
+N = 180
 
-# Размер области моделирования
 HALF_SIZE = DIAMETER / 2
-
-
-# ------------------------------------------------------------
-# 2. СОЗДАНИЕ КООРДИНАТНОЙ СЕТКИ
-# ------------------------------------------------------------
 
 x = np.linspace(-HALF_SIZE, HALF_SIZE, N)
 y = np.linspace(-HALF_SIZE, HALF_SIZE, N)
 
 X, Y = np.meshgrid(x, y)
 
-# Нормированные координаты от -1 до +1
 Xn = X / HALF_SIZE
 Yn = Y / HALF_SIZE
 
-# Расстояние от центра
 R = np.sqrt(Xn**2 + Yn**2)
 
-# Круглая область образца
 aperture = R <= 1.0
+
+X_mm = X * 1e3
+Y_mm = Y * 1e3
+
+step = 4
+
+Xs = X_mm[::step, ::step]
+Ys = Y_mm[::step, ::step]
 
 
 # ------------------------------------------------------------
-# 3. МОДЕЛЬ ЭТАЛОННОЙ ПОВЕРХНОСТИ
+# 2. ЗАГОТОВКА СЛУЧАЙНОЙ ШЕРОХОВАТОСТИ
+# ------------------------------------------------------------
+
+# Создаём случайное поле один раз.
+# При перемещении слайдера структура шума сохраняется.
+
+rng = np.random.default_rng(42)
+
+raw_noise = rng.normal(0, 1, (N, N))
+
+fx = np.fft.fftfreq(N, d=x[1] - x[0])
+fy = np.fft.fftfreq(N, d=y[1] - y[0])
+
+FX, FY = np.meshgrid(fx, fy)
+
+FREQUENCY_SQUARED = FX**2 + FY**2
+
+
+def generate_roughness(amplitude, correlation):
+
+    # Фильтрация случайного поля в частотной области.
+    # correlation задаёт характерный размер неровностей.
+
+    correlation_m = correlation * 1e-3
+
+    filter_mask = np.exp(
+        -2 * np.pi**2 *
+        correlation_m**2 *
+        FREQUENCY_SQUARED
+    )
+
+    spectrum = np.fft.fft2(raw_noise)
+
+    filtered = np.fft.ifft2(
+        spectrum * filter_mask
+    ).real
+
+    # Нормируем шероховатость по RMS
+    # внутри круглой апертуры.
+
+    values = filtered[aperture]
+
+    rms = np.sqrt(np.mean(values**2))
+
+    if rms > 0:
+        filtered /= rms
+
+    return amplitude * 1e-9 * filtered
+
+
+# ------------------------------------------------------------
+# 3. ИДЕАЛЬНАЯ ЭТАЛОННАЯ ПОВЕРХНОСТЬ
 # ------------------------------------------------------------
 
 def reference_surface():
 
-    # Идеальная плоскость
     return np.zeros_like(X)
 
 
@@ -68,16 +110,25 @@ def test_surface(
     tilt_y,
     piston,
     power,
-    defect
+    astigmatism,
+    coma,
+    defect,
+
+    roughness,
+    roughness_scale,
+
+    waviness,
+    waviness_frequency,
+
+    scratch_depth,
+    scratch_angle,
+
+    pits
 ):
 
-    # Все составляющие задаём в метрах.
-    # tilt_x и tilt_y — количество волн OPD
-    # от центра до края по соответствующей оси.
-
-    # Наклон поверхности.
-    # Перемещение поверхности в отражательной схеме
-    # удваивает оптическую разность хода.
+    # --------------------------------------------------------
+    # 4.1 НАКЛОН
+    # --------------------------------------------------------
 
     tilt = (
         tilt_x * WAVELENGTH * Xn / 2
@@ -85,181 +136,304 @@ def test_surface(
         tilt_y * WAVELENGTH * Yn / 2
     )
 
-    # Постоянное смещение поверхности
-    offset = np.full_like(X, piston * 1e-9)
+    # --------------------------------------------------------
+    # 4.2 ПОСТОЯННОЕ СМЕЩЕНИЕ
+    # --------------------------------------------------------
 
-    # Сферическая составляющая.
-    # power задаёт OPD на краю в единицах длины волны.
+    offset = np.full_like(
+        X,
+        piston * 1e-9
+    )
+
+    # --------------------------------------------------------
+    # 4.3 СФЕРИЧЕСКАЯ ОШИБКА
+    # --------------------------------------------------------
 
     spherical = (
         power * WAVELENGTH * R**2 / 2
     )
 
-    # Локальный дефект в центре поверхности.
-    # Используем гауссову форму.
+    # --------------------------------------------------------
+    # 4.4 АСТИГМАТИЗМ
+    # --------------------------------------------------------
+
+    astig = (
+        astigmatism
+        * WAVELENGTH / 2
+        * (Xn**2 - Yn**2)
+    )
+
+    # --------------------------------------------------------
+    # 4.5 КОМА
+    # --------------------------------------------------------
+
+    coma_surface = (
+        coma
+        * WAVELENGTH / 2
+        * Xn
+        * (3 * R**2 - 2)
+    )
+
+    # --------------------------------------------------------
+    # 4.6 ЦЕНТРАЛЬНЫЙ ЛОКАЛЬНЫЙ ДЕФЕКТ
+    # --------------------------------------------------------
 
     defect_width = 0.12
 
-    local_defect = (
+    central_defect = (
         defect * 1e-9
-        * np.exp(-(R / defect_width)**2)
+        * np.exp(
+            -(R / defect_width)**2
+        )
     )
 
-    # Полная высота исследуемой поверхности
-    height = tilt + offset + spherical + local_defect
+    # --------------------------------------------------------
+    # 4.7 МИКРОШЕРОХОВАТОСТЬ
+    # --------------------------------------------------------
+
+    roughness_surface = generate_roughness(
+        roughness,
+        roughness_scale
+    )
+
+    # --------------------------------------------------------
+    # 4.8 ВОЛНИСТОСТЬ
+    # --------------------------------------------------------
+
+    # Пространственная периодическая составляющая.
+    # Частота задаётся количеством периодов
+    # от одного края до другого.
+
+    waviness_surface = (
+        waviness * 1e-9
+        * np.sin(
+            2 * np.pi
+            * waviness_frequency
+            * (Xn + 0.35 * Yn)
+        )
+    )
+
+    # --------------------------------------------------------
+    # 4.9 ЦАРАПИНЫ
+    # --------------------------------------------------------
+
+    angle = np.deg2rad(scratch_angle)
+
+    # Поворачиваем координаты
+    u = (
+        Xn * np.cos(angle)
+        + Yn * np.sin(angle)
+    )
+
+    v = (
+        -Xn * np.sin(angle)
+        + Yn * np.cos(angle)
+    )
+
+    # Три параллельные царапины
+    scratch_offsets = [-0.32, 0.0, 0.32]
+
+    scratch_shape = np.zeros_like(X)
+
+    for position in scratch_offsets:
+
+        transverse = np.exp(
+            -((v - position) / 0.018)**2
+        )
+
+        longitudinal = np.exp(
+            -(u / 0.85)**8
+        )
+
+        scratch_shape += (
+            transverse * longitudinal
+        )
+
+    scratches = (
+        -scratch_depth
+        * 1e-9
+        * scratch_shape
+    )
+
+    # --------------------------------------------------------
+    # 4.10 ЛОКАЛЬНЫЕ МИКРОДЕФЕКТЫ / ПИТТИНГИ
+    # --------------------------------------------------------
+
+    pit_positions = [
+        (-0.45, -0.30),
+        (0.40, -0.35),
+        (0.35, 0.40),
+        (-0.35, 0.45),
+        (0.0, -0.55),
+        (0.55, 0.05)
+    ]
+
+    pits_surface = np.zeros_like(X)
+
+    pit_width = 0.035
+
+    for px, py in pit_positions:
+
+        distance = (
+            (Xn - px)**2
+            +
+            (Yn - py)**2
+        )
+
+        pits_surface += (
+            -pits * 1e-9
+            * np.exp(
+                -distance / (2 * pit_width**2)
+            )
+        )
+
+    # --------------------------------------------------------
+    # 4.11 СУММИРОВАНИЕ ВСЕХ СОСТАВЛЯЮЩИХ
+    # --------------------------------------------------------
+
+    height = (
+        tilt
+        + offset
+        + spherical
+        + astig
+        + coma_surface
+        + central_defect
+        + roughness_surface
+        + waviness_surface
+        + scratches
+        + pits_surface
+    )
 
     return height
 
 
 # ------------------------------------------------------------
-# 5. РАСЧЁТ ВОЛНОВЫХ ФРОНТОВ
+# 5. РАСЧЁТ ИНТЕРФЕРЕНЦИИ
 # ------------------------------------------------------------
 
-def calculate_wavefronts(
-    tilt_x,
-    tilt_y,
-    piston,
-    power,
-    defect
-):
+def calculate_wavefronts(*parameters):
 
-    # Эталонная поверхность
     reference = reference_surface()
 
-    # Исследуемая поверхность
-    test = test_surface(
-        tilt_x,
-        tilt_y,
-        piston,
-        power,
-        defect
-    )
+    test = test_surface(*parameters)
 
-    # Разность высот поверхностей
     height_difference = test - reference
 
-    # Оптическая разность хода при отражении
+    # Отражённый свет
     opd = 2 * height_difference
 
-    # Разность фаз
-    phase = 2 * np.pi * opd / WAVELENGTH
+    phase = (
+        2 * np.pi
+        * opd
+        / WAVELENGTH
+    )
 
-    # Комплексные амплитуды двух волн.
-    # Для простоты считаем амплитуды одинаковыми и равными 1.
-
-    E_reference = np.ones_like(X, dtype=complex)
+    E_reference = np.ones_like(
+        X,
+        dtype=complex
+    )
 
     E_test = np.exp(1j * phase)
 
-    # Интерференция двух волн
-    intensity = np.abs(
-        E_reference + E_test
-    )**2 / 4
+    intensity = (
+        np.abs(E_reference + E_test)**2
+        / 4
+    )
 
     return reference, opd, phase, intensity
 
 
 # ------------------------------------------------------------
-# 6. НАЧАЛЬНЫЕ ЗНАЧЕНИЯ
+# 6. НАЧАЛЬНЫЕ ПАРАМЕТРЫ
 # ------------------------------------------------------------
 
-initial_tilt_x = 0.5
-initial_tilt_y = 0.0
-initial_piston = 0.0
-initial_power = 0.0
-initial_defect = 0.0
+initial_values = [
+    0.5,     # Tilt X
+    0.0,     # Tilt Y
+    0.0,     # Piston
+    0.0,     # Power
+    0.0,     # Astigmatism
+    0.0,     # Coma
+    0.0,     # Central defect
+
+    0.0,     # Roughness RMS
+    0.25,    # Roughness scale
+
+    0.0,     # Waviness amplitude
+    5.0,     # Waviness frequency
+
+    0.0,     # Scratch depth
+    30.0,    # Scratch angle
+
+    0.0      # Pits depth
+]
 
 
 # ------------------------------------------------------------
-# 7. СОЗДАНИЕ ГРАФИЧЕСКОГО ОКНА
+# 7. СОЗДАНИЕ ОКНА
 # ------------------------------------------------------------
 
 plt.style.use("dark_background")
 
 fig = plt.figure(
-    figsize=(15, 10),
+    figsize=(16, 12),
     facecolor="#111522"
 )
 
 fig.canvas.manager.set_window_title(
-    "Fizeau Virtual Lab 1.0"
+    "Fizeau Virtual Lab 2.0"
 )
 
 fig.suptitle(
-    "FIZEAU VIRTUAL LAB",
-    fontsize=19,
+    "FIZEAU VIRTUAL LAB 2.0",
+    fontsize=20,
     fontweight="bold",
     color="#dce8ff"
 )
 
 
-# Четыре графических области
+# ------------------------------------------------------------
+# 8. ГРАФИЧЕСКИЕ ОБЛАСТИ
+# ------------------------------------------------------------
 
 ax_ref = fig.add_axes(
-    [0.04, 0.48, 0.40, 0.34],
+    [0.04, 0.64, 0.42, 0.28],
     projection="3d"
 )
 
 ax_test = fig.add_axes(
-    [0.55, 0.48, 0.40, 0.34],
+    [0.54, 0.64, 0.42, 0.28],
     projection="3d"
 )
 
 ax_phase = fig.add_axes(
-    [0.04, 0.12, 0.40, 0.28]
+    [0.04, 0.47, 0.42, 0.14]
 )
 
 ax_interference = fig.add_axes(
-    [0.55, 0.12, 0.40, 0.28]
+    [0.54, 0.47, 0.42, 0.14]
 )
 
 
 # ------------------------------------------------------------
-# 8. НАСТРОЙКА ВИЗУАЛИЗАЦИИ
+# 9. ПЕРВОНАЧАЛЬНОЕ ОТОБРАЖЕНИЕ
 # ------------------------------------------------------------
 
-# Координаты для отображения в миллиметрах
-X_mm = X * 1e3
-Y_mm = Y * 1e3
+initial_result = calculate_wavefronts(
+    *initial_values
+)
 
-# Уменьшенная сетка для 3D-графиков
-step = 4
+reference, opd, phase, intensity = initial_result
 
-Xs = X_mm[::step, ::step]
-Ys = Y_mm[::step, ::step]
-
-
-# Эталонный фронт
-ref = reference_surface()
-
-surface_ref = ax_ref.plot_surface(
+ref_surface = ax_ref.plot_surface(
     Xs,
     Ys,
-    ref[::step, ::step] * 1e9,
+    reference[::step, ::step] * 1e9,
     cmap="winter",
     edgecolor="none"
 )
 
-ax_ref.set_title(
-    "REFERENCE WAVEFRONT",
-    color="#75cfff"
-)
-
-ax_ref.set_xlabel("X (mm)")
-ax_ref.set_ylabel("Y (mm)")
-ax_ref.set_zlabel("OPD (nm)")
-
-
-# Исследуемый фронт и остальные изображения
-reference, opd, phase, intensity = calculate_wavefronts(
-    initial_tilt_x,
-    initial_tilt_y,
-    initial_piston,
-    initial_power,
-    initial_defect
-)
-
-surface_test = ax_test.plot_surface(
+test_surface_plot = ax_test.plot_surface(
     Xs,
     Ys,
     opd[::step, ::step] * 1e9,
@@ -267,25 +441,43 @@ surface_test = ax_test.plot_surface(
     edgecolor="none"
 )
 
-ax_test.set_title(
-    "TEST WAVEFRONT",
-    color="#ffbd80"
+
+def setup_3d(ax, title, color):
+
+    ax.set_title(
+        title,
+        color=color,
+        fontsize=11
+    )
+
+    ax.set_xlabel("X (mm)")
+    ax.set_ylabel("Y (mm)")
+    ax.set_zlabel("OPD (nm)")
+
+
+setup_3d(
+    ax_ref,
+    "REFERENCE WAVEFRONT",
+    "#75cfff"
 )
 
-ax_test.set_xlabel("X (mm)")
-ax_test.set_ylabel("Y (mm)")
-ax_test.set_zlabel("OPD (nm)")
+setup_3d(
+    ax_test,
+    "TEST WAVEFRONT",
+    "#ffbd80"
+)
 
 
-# Карта разности фаз
+extent = [
+    -HALF_SIZE * 1e3,
+    HALF_SIZE * 1e3,
+    -HALF_SIZE * 1e3,
+    HALF_SIZE * 1e3
+]
+
 phase_image = ax_phase.imshow(
     phase,
-    extent=[
-        -HALF_SIZE * 1e3,
-        HALF_SIZE * 1e3,
-        -HALF_SIZE * 1e3,
-        HALF_SIZE * 1e3
-    ],
+    extent=extent,
     origin="lower",
     cmap="twilight",
     aspect="equal"
@@ -296,19 +488,9 @@ ax_phase.set_title(
     color="#c6a5ff"
 )
 
-ax_phase.set_xlabel("X (mm)")
-ax_phase.set_ylabel("Y (mm)")
-
-
-# Интерферограмма
 intensity_image = ax_interference.imshow(
     intensity,
-    extent=[
-        -HALF_SIZE * 1e3,
-        HALF_SIZE * 1e3,
-        -HALF_SIZE * 1e3,
-        HALF_SIZE * 1e3
-    ],
+    extent=extent,
     origin="lower",
     cmap="gray",
     vmin=0,
@@ -318,103 +500,122 @@ intensity_image = ax_interference.imshow(
 
 ax_interference.set_title(
     "INTERFEROGRAM",
-    color="#ffffff"
+    color="white"
 )
 
-ax_interference.set_xlabel("X (mm)")
-ax_interference.set_ylabel("Y (mm)")
+
+for ax in [ax_phase, ax_interference]:
+
+    ax.set_xlabel("X (mm)")
+    ax.set_ylabel("Y (mm)")
 
 
 # ------------------------------------------------------------
-# 9. ПОЛЗУНКИ
+# 10. СОЗДАНИЕ ПОЛЗУНКОВ
 # ------------------------------------------------------------
 
 slider_color = "#26344c"
 
-def make_slider(position, label, vmin, vmax, value):
+slider_definitions = [
 
-    ax = fig.add_axes(position)
+    # Левая колонка: геометрия
+
+    ("Tilt X (waves)", -3, 3),
+    ("Tilt Y (waves)", -3, 3),
+    ("Piston (nm)", -500, 500),
+    ("Power (waves)", -3, 3),
+    ("Astigmatism (waves)", -3, 3),
+    ("Coma (waves)", -3, 3),
+    ("Central defect (nm)", -300, 300),
+
+    # Правая колонка: реальные дефекты
+
+    ("Roughness RMS (nm)", 0, 100),
+    ("Roughness scale (mm)", 0.05, 1.0),
+    ("Waviness (nm)", 0, 300),
+    ("Waviness frequency", 1, 20),
+    ("Scratch depth (nm)", 0, 500),
+    ("Scratch angle (deg)", 0, 180),
+    ("Pits depth (nm)", 0, 300)
+]
+
+
+sliders = []
+
+for i, (label, vmin, vmax) in enumerate(
+    slider_definitions
+):
+
+    if i < 7:
+        column = 0
+        row = i
+    else:
+        column = 1
+        row = i - 7
+
+    x_position = 0.13 if column == 0 else 0.63
+
+    y_position = 0.40 - row * 0.052
+
+    ax_slider = fig.add_axes(
+        [
+            x_position,
+            y_position,
+            0.30,
+            0.015
+        ]
+    )
 
     slider = Slider(
-        ax,
+        ax_slider,
         label,
         vmin,
         vmax,
-        valinit=value,
+        valinit=initial_values[i],
         color="#35b8d0"
     )
 
-    ax.set_facecolor(slider_color)
+    ax_slider.set_facecolor(slider_color)
 
-    return slider
-
-
-s_tilt_x = make_slider(
-    [0.13, 0.065, 0.28, 0.018],
-    "Tilt X (waves)",
-    -3, 3, initial_tilt_x
-)
-
-s_tilt_y = make_slider(
-    [0.13, 0.035, 0.28, 0.018],
-    "Tilt Y (waves)",
-    -3, 3, initial_tilt_y
-)
-
-s_piston = make_slider(
-    [0.63, 0.065, 0.28, 0.018],
-    "Piston (nm)",
-    -500, 500, initial_piston
-)
-
-s_power = make_slider(
-    [0.63, 0.035, 0.28, 0.018],
-    "Power (waves)",
-    -3, 3, initial_power
-)
-
-# Для дефекта используем отдельный слайдер
-s_defect = make_slider(
-    [0.63, 0.005, 0.28, 0.018],
-    "Defect (nm)",
-    -300, 300, initial_defect
-)
+    sliders.append(slider)
 
 
 # ------------------------------------------------------------
-# 10. ОБНОВЛЕНИЕ РАСЧЁТОВ И ГРАФИКОВ
+# 11. ОБНОВЛЕНИЕ ГРАФИКОВ
 # ------------------------------------------------------------
 
 def update(val=None):
 
-    # Читаем значения ползунков
+    parameters = [
+        slider.val
+        for slider in sliders
+    ]
 
-    tilt_x = s_tilt_x.val
-    tilt_y = s_tilt_y.val
-    piston = s_piston.val
-    power = s_power.val
-    defect = s_defect.val
-
-    # Пересчитываем волновые фронты
-
-    reference, opd, phase, intensity = calculate_wavefronts(
-        tilt_x,
-        tilt_y,
-        piston,
-        power,
-        defect
+    reference, opd, phase, intensity = (
+        calculate_wavefronts(*parameters)
     )
 
-    # Обновляем 3D-графики.
-    # Старые поверхности удаляем и строим новые.
-
+    # Удаляем старые 3D-поверхности
     ax_ref.clear()
     ax_test.clear()
+
+    # Отображаем только круглую апертуру
+    ref_display = np.where(
+        aperture,
+        reference,
+        np.nan
+    )
+
+    opd_display = np.where(
+        aperture,
+        opd,
+        np.nan
+    )
 
     ax_ref.plot_surface(
         Xs,
         Ys,
-        reference[::step, ::step] * 1e9,
+        ref_display[::step, ::step] * 1e9,
         cmap="winter",
         edgecolor="none"
     )
@@ -422,41 +623,45 @@ def update(val=None):
     ax_test.plot_surface(
         Xs,
         Ys,
-        opd[::step, ::step] * 1e9,
+        opd_display[::step, ::step] * 1e9,
         cmap="plasma",
         edgecolor="none"
     )
 
-    # Настройки 3D-осей
-
-    ax_ref.set_title(
+    setup_3d(
+        ax_ref,
         "REFERENCE WAVEFRONT",
-        color="#75cfff"
+        "#75cfff"
     )
 
-    ax_test.set_title(
+    setup_3d(
+        ax_test,
         "TEST WAVEFRONT",
-        color="#ffbd80"
+        "#ffbd80"
     )
 
-    for ax in [ax_ref, ax_test]:
+    # Обновляем двумерные карты
 
-        ax.set_xlabel("X (mm)")
-        ax.set_ylabel("Y (mm)")
-        ax.set_zlabel("OPD (nm)")
-
-    # Обновляем карту фазы
     phase_image.set_data(phase)
 
-    # Обновляем интерферограмму
-    intensity_image.set_data(intensity)
+    intensity_image.set_data(
+        np.where(aperture, intensity, 0)
+    )
 
-    # Численные параметры
+    # Численные характеристики
+
+    opd_values = opd[aperture]
 
     opd_pv = (
-        np.max(opd[aperture])
+        np.max(opd_values)
         -
-        np.min(opd[aperture])
+        np.min(opd_values)
+    )
+
+    opd_rms = np.sqrt(
+        np.mean(
+            (opd_values - np.mean(opd_values))**2
+        )
     )
 
     phase_pv = (
@@ -466,10 +671,11 @@ def update(val=None):
     )
 
     fig.suptitle(
-        "FIZEAU VIRTUAL LAB  |  "
-        f"OPD PV: {opd_pv*1e9:.2f} nm  |  "
-        f"Phase PV: {phase_pv/(2*np.pi):.2f} waves",
-        fontsize=15,
+        "FIZEAU VIRTUAL LAB 2.0  |  "
+        f"OPD PV: {opd_pv * 1e9:.2f} nm  |  "
+        f"OPD RMS: {opd_rms * 1e9:.2f} nm  |  "
+        f"PHASE PV: {phase_pv / (2*np.pi):.2f} waves",
+        fontsize=14,
         color="#dce8ff"
     )
 
@@ -477,11 +683,11 @@ def update(val=None):
 
 
 # ------------------------------------------------------------
-# 11. КНОПКА СБРОСА
+# 12. КНОПКА СБРОСА
 # ------------------------------------------------------------
 
 ax_reset = fig.add_axes(
-    [0.45, 0.025, 0.10, 0.045]
+    [0.45, 0.025, 0.10, 0.04]
 )
 
 btn_reset = Button(
@@ -494,35 +700,27 @@ btn_reset = Button(
 
 def reset(event):
 
-    s_tilt_x.reset()
-    s_tilt_y.reset()
-    s_piston.reset()
-    s_power.reset()
-    s_defect.reset()
+    for slider in sliders:
+        slider.reset()
 
 
 btn_reset.on_clicked(reset)
 
 
 # ------------------------------------------------------------
-# 12. ПОДКЛЮЧЕНИЕ ПОЛЗУНКОВ
+# 13. ПОДКЛЮЧЕНИЕ ПОЛЗУНКОВ
 # ------------------------------------------------------------
-
-sliders = [
-    s_tilt_x,
-    s_tilt_y,
-    s_piston,
-    s_power,
-    s_defect
-]
 
 for slider in sliders:
 
     slider.on_changed(update)
 
 
-# Первоначальный расчёт
+# ------------------------------------------------------------
+# 14. ЗАПУСК
+# ------------------------------------------------------------
+
 update()
 
-# Запуск программы
 plt.show()
+

@@ -3,180 +3,335 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from matplotlib.widgets import Slider, Button
-from matplotlib.colors import LinearSegmentedColormap
+
 
 # ============================================================
-# NEWTON RINGS SIMULATOR
-# Interactive optical interference simulation
+# FIZEAU VIRTUAL LAB 1.0
+#
+# Простая модель двухволнового интерферометра Физо.
+#
+# Эталонная поверхность: идеальная плоскость.
+# Исследуемая поверхность: плоскость с ошибками формы.
+#
+# Все расчёты выполняются для отражённого света.
 # ============================================================
 
-# ---------- Initial parameters ----------
 
-N = 650
-FIELD = 4.0e-3       # Simulation field, meters
+# ------------------------------------------------------------
+# 1. ПАРАМЕТРЫ МОДЕЛИ
+# ------------------------------------------------------------
 
-R0 = 1.0             # Lens radius of curvature, m
-LAMBDA0 = 550e-9     # Wavelength, m
-GAP0 = 0.0           # Initial air gap, m
-N_MEDIUM0 = 1.0      # Refractive index
-VISIBILITY0 = 1.0    # Fringe visibility
+WAVELENGTH = 632.8e-9    # Длина волны лазера, м
+DIAMETER = 20e-3         # Диаметр исследуемой области, м
+N = 180                  # Количество точек по каждой координате
 
-# ---------- Coordinate grid ----------
+# Размер области моделирования
+HALF_SIZE = DIAMETER / 2
 
-x = np.linspace(-FIELD, FIELD, N)
-y = np.linspace(-FIELD, FIELD, N)
+
+# ------------------------------------------------------------
+# 2. СОЗДАНИЕ КООРДИНАТНОЙ СЕТКИ
+# ------------------------------------------------------------
+
+x = np.linspace(-HALF_SIZE, HALF_SIZE, N)
+y = np.linspace(-HALF_SIZE, HALF_SIZE, N)
 
 X, Y = np.meshgrid(x, y)
-RR = np.sqrt(X**2 + Y**2)
 
-R_MM = RR * 1e3
+# Нормированные координаты от -1 до +1
+Xn = X / HALF_SIZE
+Yn = Y / HALF_SIZE
 
-# ---------- Color map ----------
+# Расстояние от центра
+R = np.sqrt(Xn**2 + Yn**2)
 
-colors = [
-    "#050510",
-    "#10104a",
-    "#164f9b",
-    "#00a6a6",
-    "#7cce78",
-    "#f5d65e",
-    "#ed7738",
-    "#e7e7ef"
-]
+# Круглая область образца
+aperture = R <= 1.0
 
-cmap = LinearSegmentedColormap.from_list(
-    "newton",
-    colors,
-    N=256
-)
 
-# ---------- Physics ----------
+# ------------------------------------------------------------
+# 3. МОДЕЛЬ ЭТАЛОННОЙ ПОВЕРХНОСТИ
+# ------------------------------------------------------------
 
-def calculate_intensity(R, wavelength, gap, n, visibility):
+def reference_surface():
 
-    # Thin-film thickness
-    thickness = gap + RR**2 / (2 * R)
+    # Идеальная плоскость
+    return np.zeros_like(X)
 
-    # Optical phase difference
-    phase = 4 * np.pi * n * thickness / wavelength
 
-    # Reflected-light intensity
-    intensity = 0.5 * (
-        1 - visibility * np.cos(phase)
+# ------------------------------------------------------------
+# 4. МОДЕЛЬ ИССЛЕДУЕМОЙ ПОВЕРХНОСТИ
+# ------------------------------------------------------------
+
+def test_surface(
+    tilt_x,
+    tilt_y,
+    piston,
+    power,
+    defect
+):
+
+    # Все составляющие задаём в метрах.
+    # tilt_x и tilt_y — количество волн OPD
+    # от центра до края по соответствующей оси.
+
+    # Наклон поверхности.
+    # Перемещение поверхности в отражательной схеме
+    # удваивает оптическую разность хода.
+
+    tilt = (
+        tilt_x * WAVELENGTH * Xn / 2
+        +
+        tilt_y * WAVELENGTH * Yn / 2
     )
 
-    return intensity, thickness
+    # Постоянное смещение поверхности
+    offset = np.full_like(X, piston * 1e-9)
+
+    # Сферическая составляющая.
+    # power задаёт OPD на краю в единицах длины волны.
+
+    spherical = (
+        power * WAVELENGTH * R**2 / 2
+    )
+
+    # Локальный дефект в центре поверхности.
+    # Используем гауссову форму.
+
+    defect_width = 0.12
+
+    local_defect = (
+        defect * 1e-9
+        * np.exp(-(R / defect_width)**2)
+    )
+
+    # Полная высота исследуемой поверхности
+    height = tilt + offset + spherical + local_defect
+
+    return height
 
 
-# ---------- Initial calculation ----------
+# ------------------------------------------------------------
+# 5. РАСЧЁТ ВОЛНОВЫХ ФРОНТОВ
+# ------------------------------------------------------------
 
-intensity, thickness = calculate_intensity(
-    R0, LAMBDA0, GAP0, N_MEDIUM0, VISIBILITY0
-)
+def calculate_wavefronts(
+    tilt_x,
+    tilt_y,
+    piston,
+    power,
+    defect
+):
 
-# ---------- Figure ----------
+    # Эталонная поверхность
+    reference = reference_surface()
+
+    # Исследуемая поверхность
+    test = test_surface(
+        tilt_x,
+        tilt_y,
+        piston,
+        power,
+        defect
+    )
+
+    # Разность высот поверхностей
+    height_difference = test - reference
+
+    # Оптическая разность хода при отражении
+    opd = 2 * height_difference
+
+    # Разность фаз
+    phase = 2 * np.pi * opd / WAVELENGTH
+
+    # Комплексные амплитуды двух волн.
+    # Для простоты считаем амплитуды одинаковыми и равными 1.
+
+    E_reference = np.ones_like(X, dtype=complex)
+
+    E_test = np.exp(1j * phase)
+
+    # Интерференция двух волн
+    intensity = np.abs(
+        E_reference + E_test
+    )**2 / 4
+
+    return reference, opd, phase, intensity
+
+
+# ------------------------------------------------------------
+# 6. НАЧАЛЬНЫЕ ЗНАЧЕНИЯ
+# ------------------------------------------------------------
+
+initial_tilt_x = 0.5
+initial_tilt_y = 0.0
+initial_piston = 0.0
+initial_power = 0.0
+initial_defect = 0.0
+
+
+# ------------------------------------------------------------
+# 7. СОЗДАНИЕ ГРАФИЧЕСКОГО ОКНА
+# ------------------------------------------------------------
 
 plt.style.use("dark_background")
 
 fig = plt.figure(
-    figsize=(15, 9),
-    facecolor="#10121b"
+    figsize=(15, 10),
+    facecolor="#111522"
 )
 
 fig.canvas.manager.set_window_title(
-    "Newton Rings Simulator"
+    "Fizeau Virtual Lab 1.0"
 )
 
 fig.suptitle(
-    "NEWTON RINGS SIMULATOR",
-    fontsize=20,
+    "FIZEAU VIRTUAL LAB",
+    fontsize=19,
     fontweight="bold",
-    color="#e5e9ff",
-    y=0.96
+    color="#dce8ff"
 )
 
-fig.text(
-    0.5, 0.925,
-    "Thin-film interference | Optical simulation",
-    ha="center",
-    color="#8c9bb8",
-    fontsize=10
+
+# Четыре графических области
+
+ax_ref = fig.add_axes(
+    [0.04, 0.48, 0.40, 0.34],
+    projection="3d"
 )
 
-# ---------- Main interference image ----------
+ax_test = fig.add_axes(
+    [0.55, 0.48, 0.40, 0.34],
+    projection="3d"
+)
 
-ax_img = fig.add_axes([0.055, 0.32, 0.48, 0.55])
+ax_phase = fig.add_axes(
+    [0.04, 0.12, 0.40, 0.28]
+)
 
-im = ax_img.imshow(
-    intensity,
+ax_interference = fig.add_axes(
+    [0.55, 0.12, 0.40, 0.28]
+)
+
+
+# ------------------------------------------------------------
+# 8. НАСТРОЙКА ВИЗУАЛИЗАЦИИ
+# ------------------------------------------------------------
+
+# Координаты для отображения в миллиметрах
+X_mm = X * 1e3
+Y_mm = Y * 1e3
+
+# Уменьшенная сетка для 3D-графиков
+step = 4
+
+Xs = X_mm[::step, ::step]
+Ys = Y_mm[::step, ::step]
+
+
+# Эталонный фронт
+ref = reference_surface()
+
+surface_ref = ax_ref.plot_surface(
+    Xs,
+    Ys,
+    ref[::step, ::step] * 1e9,
+    cmap="winter",
+    edgecolor="none"
+)
+
+ax_ref.set_title(
+    "REFERENCE WAVEFRONT",
+    color="#75cfff"
+)
+
+ax_ref.set_xlabel("X (mm)")
+ax_ref.set_ylabel("Y (mm)")
+ax_ref.set_zlabel("OPD (nm)")
+
+
+# Исследуемый фронт и остальные изображения
+reference, opd, phase, intensity = calculate_wavefronts(
+    initial_tilt_x,
+    initial_tilt_y,
+    initial_piston,
+    initial_power,
+    initial_defect
+)
+
+surface_test = ax_test.plot_surface(
+    Xs,
+    Ys,
+    opd[::step, ::step] * 1e9,
+    cmap="plasma",
+    edgecolor="none"
+)
+
+ax_test.set_title(
+    "TEST WAVEFRONT",
+    color="#ffbd80"
+)
+
+ax_test.set_xlabel("X (mm)")
+ax_test.set_ylabel("Y (mm)")
+ax_test.set_zlabel("OPD (nm)")
+
+
+# Карта разности фаз
+phase_image = ax_phase.imshow(
+    phase,
     extent=[
-        -FIELD*1e3, FIELD*1e3,
-        -FIELD*1e3, FIELD*1e3
+        -HALF_SIZE * 1e3,
+        HALF_SIZE * 1e3,
+        -HALF_SIZE * 1e3,
+        HALF_SIZE * 1e3
     ],
     origin="lower",
-    cmap=cmap,
+    cmap="twilight",
+    aspect="equal"
+)
+
+ax_phase.set_title(
+    "PHASE DIFFERENCE",
+    color="#c6a5ff"
+)
+
+ax_phase.set_xlabel("X (mm)")
+ax_phase.set_ylabel("Y (mm)")
+
+
+# Интерферограмма
+intensity_image = ax_interference.imshow(
+    intensity,
+    extent=[
+        -HALF_SIZE * 1e3,
+        HALF_SIZE * 1e3,
+        -HALF_SIZE * 1e3,
+        HALF_SIZE * 1e3
+    ],
+    origin="lower",
+    cmap="gray",
     vmin=0,
-    vmax=1
+    vmax=1,
+    aspect="equal"
 )
 
-ax_img.set_title(
-    "INTERFERENCE PATTERN",
-    color="#a8c7ff",
-    fontsize=12,
-    pad=12
+ax_interference.set_title(
+    "INTERFEROGRAM",
+    color="#ffffff"
 )
 
-ax_img.set_xlabel("X (mm)")
-ax_img.set_ylabel("Y (mm)")
-ax_img.set_facecolor("#050510")
+ax_interference.set_xlabel("X (mm)")
+ax_interference.set_ylabel("Y (mm)")
 
-# ---------- Radial intensity profile ----------
 
-ax_profile = fig.add_axes([0.59, 0.52, 0.36, 0.35])
+# ------------------------------------------------------------
+# 9. ПОЛЗУНКИ
+# ------------------------------------------------------------
 
-center = N // 2
+slider_color = "#26344c"
 
-profile_line, = ax_profile.plot(
-    R_MM[center, center:],
-    intensity[center, center:],
-    color="#42d9ff",
-    linewidth=1.8
-)
-
-ax_profile.set_title(
-    "RADIAL INTENSITY PROFILE",
-    color="#a8c7ff",
-    fontsize=12
-)
-
-ax_profile.set_xlabel("Radius (mm)")
-ax_profile.set_ylabel("Normalized intensity")
-
-ax_profile.set_ylim(-0.05, 1.05)
-ax_profile.set_xlim(0, FIELD*1e3)
-
-ax_profile.grid(
-    True,
-    alpha=0.2,
-    linestyle="--"
-)
-
-# ---------- Information panel ----------
-
-info = fig.text(
-    0.60, 0.43,
-    "",
-    fontsize=10,
-    color="#c5d5ef",
-    linespacing=1.8,
-    family="monospace"
-)
-
-# ---------- Slider styling ----------
-
-slider_color = "#263650"
-
-def create_slider(position, label, vmin, vmax, initial, unit):
+def make_slider(position, label, vmin, vmax, value):
 
     ax = fig.add_axes(position)
 
@@ -185,9 +340,8 @@ def create_slider(position, label, vmin, vmax, initial, unit):
         label,
         vmin,
         vmax,
-        valinit=initial,
-        color="#39b9d6",
-        valfmt=f"%.3f {unit}"
+        valinit=value,
+        color="#35b8d0"
     )
 
     ax.set_facecolor(slider_color)
@@ -195,156 +349,180 @@ def create_slider(position, label, vmin, vmax, initial, unit):
     return slider
 
 
-# ---------- Controls ----------
-
-s_R = create_slider(
-    [0.12, 0.255, 0.34, 0.025],
-    "Curvature R (m)",
-    0.2, 5.0, R0, "m"
+s_tilt_x = make_slider(
+    [0.13, 0.065, 0.28, 0.018],
+    "Tilt X (waves)",
+    -3, 3, initial_tilt_x
 )
 
-s_lambda = create_slider(
-    [0.12, 0.205, 0.34, 0.025],
-    "Wavelength (nm)",
-    400, 700, 550, "nm"
+s_tilt_y = make_slider(
+    [0.13, 0.035, 0.28, 0.018],
+    "Tilt Y (waves)",
+    -3, 3, initial_tilt_y
 )
 
-s_gap = create_slider(
-    [0.12, 0.155, 0.34, 0.025],
-    "Central gap (nm)",
-    0, 500, 0, "nm"
+s_piston = make_slider(
+    [0.63, 0.065, 0.28, 0.018],
+    "Piston (nm)",
+    -500, 500, initial_piston
 )
 
-s_n = create_slider(
-    [0.12, 0.105, 0.34, 0.025],
-    "Refractive index",
-    1.0, 1.5, N_MEDIUM0, ""
+s_power = make_slider(
+    [0.63, 0.035, 0.28, 0.018],
+    "Power (waves)",
+    -3, 3, initial_power
 )
 
-s_visibility = create_slider(
-    [0.62, 0.255, 0.30, 0.025],
-    "Fringe visibility",
-    0, 1, VISIBILITY0, ""
+# Для дефекта используем отдельный слайдер
+s_defect = make_slider(
+    [0.63, 0.005, 0.28, 0.018],
+    "Defect (nm)",
+    -300, 300, initial_defect
 )
 
 
-# ---------- Update function ----------
+# ------------------------------------------------------------
+# 10. ОБНОВЛЕНИЕ РАСЧЁТОВ И ГРАФИКОВ
+# ------------------------------------------------------------
 
 def update(val=None):
 
-    R = s_R.val
-    wavelength = s_lambda.val * 1e-9
-    gap = s_gap.val * 1e-9
-    n = s_n.val
-    visibility = s_visibility.val
+    # Читаем значения ползунков
 
-    new_intensity, new_thickness = calculate_intensity(
-        R, wavelength, gap, n, visibility
+    tilt_x = s_tilt_x.val
+    tilt_y = s_tilt_y.val
+    piston = s_piston.val
+    power = s_power.val
+    defect = s_defect.val
+
+    # Пересчитываем волновые фронты
+
+    reference, opd, phase, intensity = calculate_wavefronts(
+        tilt_x,
+        tilt_y,
+        piston,
+        power,
+        defect
     )
 
-    # Update interference image
-    im.set_data(new_intensity)
+    # Обновляем 3D-графики.
+    # Старые поверхности удаляем и строим новые.
 
-    # Update radial profile
-    profile_line.set_ydata(
-        new_intensity[center, center:]
+    ax_ref.clear()
+    ax_test.clear()
+
+    ax_ref.plot_surface(
+        Xs,
+        Ys,
+        reference[::step, ::step] * 1e9,
+        cmap="winter",
+        edgecolor="none"
     )
 
-    # Calculate first dark ring, when it exists
-    # 2*n*t = wavelength
-    # t = gap + r^2/(2R)
+    ax_test.plot_surface(
+        Xs,
+        Ys,
+        opd[::step, ::step] * 1e9,
+        cmap="plasma",
+        edgecolor="none"
+    )
 
-    if gap < wavelength / (2*n):
+    # Настройки 3D-осей
 
-        first_ring = np.sqrt(
-            2 * R * (
-                wavelength / (2*n) - gap
-            )
-        )
+    ax_ref.set_title(
+        "REFERENCE WAVEFRONT",
+        color="#75cfff"
+    )
 
-        ring_text = f"{first_ring*1e3:.4f} mm"
+    ax_test.set_title(
+        "TEST WAVEFRONT",
+        color="#ffbd80"
+    )
 
-    else:
-        ring_text = "No first dark ring"
+    for ax in [ax_ref, ax_test]:
 
-    # Calculate statistics inside aperture
-    aperture = RR <= FIELD
+        ax.set_xlabel("X (mm)")
+        ax.set_ylabel("Y (mm)")
+        ax.set_zlabel("OPD (nm)")
 
-    mean_intensity = np.mean(new_intensity[aperture])
+    # Обновляем карту фазы
+    phase_image.set_data(phase)
 
-    max_intensity = np.max(new_intensity[aperture])
-    min_intensity = np.min(new_intensity[aperture])
+    # Обновляем интерферограмму
+    intensity_image.set_data(intensity)
 
-    info.set_text(
-        f"OPTICAL PARAMETERS\n"
-        f"------------------------------\n"
-        f"Wavelength:      {wavelength*1e9:.1f} nm\n"
-        f"Curvature R:     {R:.3f} m\n"
-        f"Central gap:     {gap*1e9:.1f} nm\n"
-        f"Refractive index:{n:.3f}\n"
-        f"Visibility:      {visibility:.2f}\n\n"
-        f"INTERFERENCE DATA\n"
-        f"------------------------------\n"
-        f"First dark ring: {ring_text}\n"
-        f"Mean intensity:  {mean_intensity:.3f}\n"
-        f"Intensity range: {min_intensity:.3f} - {max_intensity:.3f}"
+    # Численные параметры
+
+    opd_pv = (
+        np.max(opd[aperture])
+        -
+        np.min(opd[aperture])
+    )
+
+    phase_pv = (
+        np.max(phase[aperture])
+        -
+        np.min(phase[aperture])
+    )
+
+    fig.suptitle(
+        "FIZEAU VIRTUAL LAB  |  "
+        f"OPD PV: {opd_pv*1e9:.2f} nm  |  "
+        f"Phase PV: {phase_pv/(2*np.pi):.2f} waves",
+        fontsize=15,
+        color="#dce8ff"
     )
 
     fig.canvas.draw_idle()
 
 
-# ---------- Buttons ----------
+# ------------------------------------------------------------
+# 11. КНОПКА СБРОСА
+# ------------------------------------------------------------
 
-ax_reset = fig.add_axes([0.63, 0.105, 0.12, 0.055])
+ax_reset = fig.add_axes(
+    [0.45, 0.025, 0.10, 0.045]
+)
 
 btn_reset = Button(
     ax_reset,
     "RESET",
-    color="#263650",
+    color="#29425d",
     hovercolor="#3979a9"
-)
-
-ax_save = fig.add_axes([0.79, 0.105, 0.14, 0.055])
-
-btn_save = Button(
-    ax_save,
-    "SAVE IMAGE",
-    color="#176b68",
-    hovercolor="#239c90"
 )
 
 
 def reset(event):
 
-    s_R.reset()
-    s_lambda.reset()
-    s_gap.reset()
-    s_n.reset()
-    s_visibility.reset()
-
-
-def save_image(event):
-
-    fig.savefig(
-        "newton_rings_result.png",
-        dpi=200,
-        facecolor=fig.get_facecolor(),
-        bbox_inches="tight"
-    )
-
-    print("Image saved: newton_rings_result.png")
+    s_tilt_x.reset()
+    s_tilt_y.reset()
+    s_piston.reset()
+    s_power.reset()
+    s_defect.reset()
 
 
 btn_reset.on_clicked(reset)
-btn_save.on_clicked(save_image)
 
-# ---------- Connect sliders ----------
 
-for slider in [s_R, s_lambda, s_gap, s_n, s_visibility]:
+# ------------------------------------------------------------
+# 12. ПОДКЛЮЧЕНИЕ ПОЛЗУНКОВ
+# ------------------------------------------------------------
+
+sliders = [
+    s_tilt_x,
+    s_tilt_y,
+    s_piston,
+    s_power,
+    s_defect
+]
+
+for slider in sliders:
+
     slider.on_changed(update)
 
-# ---------- Initial information ----------
 
+# Первоначальный расчёт
 update()
 
+# Запуск программы
 plt.show()

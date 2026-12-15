@@ -1,4 +1,0 @@
-Piston: 40 nm
-OPD PV: 3605.74 nm
-OPD RMS: 954.89 nm
-PHASE PV: 5.70 waves

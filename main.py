@@ -9,14 +9,10 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 SUBDIRS = {
     "reference": "01_reference",
     "test": "02_test",
-    "phase": "03_phase",
-    "interferogram": "04_interferogram",
-    "frames": "04b_phase_shift_frames",
-    "statistics": "05_statistics",
+    "frames": "04_interferogram",
+    "comparison": "05_statistics",
     "reconstructed": "06_reconstructed",
     "difference": "07_difference",
-    "comparison": "08_comparison",
-
 }
 
 def ensure_dir(path):
@@ -39,20 +35,21 @@ RANDOM_SEED = 42 # Сид для воспроизводимости шерохо
 PARAMS = {
     "piston": 0.0, # Смещение, нм
     "tilt_x": -3.00, # Наклон по X, волны
-    "tilt_y": 0.0, # Наклон по Y, волны
-    "power": 5.0, # Сферическая ошибка, волны
-    "astigmatism": -1.00, # Астигматизм, волны
-    "coma": 0.15, # Кома, волны
-    "defect": 10.0, # Центральный дефект, нм
-    "roughness": 2.0, # Шероховатость RMS, нм
+    "tilt_y": 0.00, # Наклон по Y, волны
+    "power": 0.00, # Сферическая ошибка, волны
+    "astigmatism": 0.00, # Астигматизм, волны
+    "coma": 0.00, # Кома, волны
+    "defect": 0.00, # Центральный дефект, нм
+    "roughness": 0.00, # Шероховатость RMS, нм
     "roughness_scale": 0.25, # Масштаб шероховатости, мм
-    "waviness": 0.5, # Волнистость, нм
+    "waviness": 0.0, # Волнистость, нм
     "waviness_frequency": 5.0, # Число периодов по апертуре
-    "scratch_depth": 15.0, # Глубина царапин, нм
+    "scratch_depth": 0.0, # Глубина царапин, нм
     "scratch_angle": 30.0, # Угол царапин, градусы
-    "pits_depth": 1.0, # Глубина питтингов, нм
+    "pits_depth": 0.0, # Глубина питтингов, нм
 }
 
+#PSI
 PHASE_SHIFTS = [0.0, np.pi / 2, np.pi, 3 * np.pi / 2]
 
 DEFECT_WIDTH = 0.12 # Ширина центрального дефекта (норм.)
@@ -106,10 +103,7 @@ def generate_roughness(amplitude_nm, correlation_mm):
 
     return amplitude_nm * 1e-9 * filtered
 
-def reference_surface():
-    return np.zeros_like(X)
-
-def test_surface(p):
+def make_test_surface(p):
 
     tilt = p["tilt_x"] * WAVELENGTH * Xn / 2 + p["tilt_y"] * WAVELENGTH * Yn / 2
     offset = np.full_like(X, p["piston"] * 1e-9)
@@ -138,15 +132,14 @@ def test_surface(p):
 
     return tilt+offset+spherical+astig+coma+central_defect+roughness+waviness+scratches+pits
 
-def calculate_interference(p):
-    reference = reference_surface()
-    test = test_surface(p)
-    opd = 2*(test - reference)
-    phase = 2*np.pi*opd/WAVELENGTH
-    E_reference = np.ones_like(X, dtype=complex)
+def calculate_interference(reference, test_surface, carrier_px):
+    opd = 2 * (test_surface - reference)
+    phase = 2 * np.pi * opd / WAVELENGTH
+    carrier = 2 * np.pi * carrier_px * np.arange(N) / N
+    E_reference = np.exp(-1j * carrier)[None, :] * np.ones_like(X, dtype=complex)
     E_test = np.exp(1j * phase)
     intensity = np.abs(E_reference + E_test)**2 / 4
-    return reference, opd, phase, intensity
+    return opd, phase, intensity
 
 def save_surface_3d(data, title, cmap, filepath):
 
@@ -194,7 +187,6 @@ def save_map(data, title, cmap, filepath, label, vmin=None, vmax=None):
     fig.savefig(filepath, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
-
 def save_text(text, filepath):
     filepath = Path(filepath)
     ensure_dir(filepath.parent)
@@ -223,15 +215,9 @@ def reconstruct_phase(frames):
     unwrapped = np.unwrap(np.unwrap(wrapped, axis=1), axis=0)
     return wrapped, unwrapped
 
-def phase_to_opd(unwrapped_phase):
-    return unwrapped_phase * WAVELENGTH / (2 * np.pi)
-
-def _remove_mean_in_aperture(data):
-    return data - np.mean(data[APERTURE])
-
 def compare_surfaces(true_opd, rec_opd):
-    true_c = _remove_mean_in_aperture(true_opd)
-    rec_c = _remove_mean_in_aperture(rec_opd)
+    true_c = true_opd - np.mean(true_opd[APERTURE])
+    rec_c = rec_opd - np.mean(rec_opd[APERTURE])
 
     diff = rec_c - true_c
 
@@ -255,9 +241,29 @@ def compare_surfaces(true_opd, rec_opd):
 
     return metrics, rec_c, diff
 
+def reconstruct_ftt(frame, carrier_px):
+    frame = frame - frame.mean()
+    h, w = frame.shape
+    F = np.fft.fft2(frame)
+    fx = np.fft.fftfreq(w) * w
+    fy = np.fft.fftfreq(h) * h
+    FX, FY = np.meshgrid(fx, fy)
+    k = carrier_px
+    mask = (np.abs(FX - k) < k / 2) & (np.abs(FY) < k / 2)
+    analytic = np.fft.ifft2(F * mask)
+    carrier = 2 * np.pi * k * np.arange(w) / w
+    wrapped = np.angle(np.exp(1j * (np.angle(analytic) - carrier[None, :])))
+    unwrapped = np.unwrap(np.unwrap(wrapped, axis=1), axis=0)
+    return wrapped, unwrapped
+
 def pipeline():
 
-    reference, opd, phase, intensity = calculate_interference(PARAMS)
+    mode_work = "FTT" #PSI, FTT
+
+    reference = np.zeros_like(X)
+    test_surface = make_test_surface(PARAMS)
+
+    opd, phase, intensity = calculate_interference(reference, test_surface, 0)
     stats = compute_statistics(opd, phase)
 
     name = f"0.png"
@@ -267,35 +273,38 @@ def pipeline():
         OUTPUT_DIR / SUBDIRS["reference"] / name
     )
     save_surface_3d(
-        opd, "Test wavefront (OPD)", "plasma",
+        test_surface, "Test wavefront (OPD)", "plasma",
         OUTPUT_DIR / SUBDIRS["test"] / name
     )
 
-    save_map(
-        np.where(APERTURE, phase, np.nan),
-        "Phase difference", "twilight",
-        OUTPUT_DIR / SUBDIRS["phase"] / name,
-        "Phase (rad)"
-    )
-    save_map(
-        np.where(APERTURE, intensity, np.nan),
-        "Interferogram", "gray",
-        OUTPUT_DIR / SUBDIRS["interferogram"] / name,
-        "Intensity", vmin=0, vmax=1
-    )
+    if mode_work == "PSI":
+        frames = generate_phase_shifted_frames(opd)
 
-    frames = generate_phase_shifted_frames(opd)
-    for k, frame in enumerate(frames):
+        for k, frame in enumerate(frames):
+            save_map(
+                np.where(APERTURE, frame, np.nan),
+                f"Phase-shifted frame {k} (delta = {PHASE_SHIFTS[k]:.2f} rad)",
+                "gray",
+                OUTPUT_DIR / SUBDIRS["frames"] / f"0_step{k}.png",
+                "Intensity", vmin=0, vmax=1
+            )
+
+        wrapped, unwrapped = reconstruct_phase(frames)
+
+    elif mode_work == "FTT":
+
         save_map(
-            np.where(APERTURE, frame, np.nan),
-            f"Phase-shifted frame {k} (delta = {PHASE_SHIFTS[k]:.2f} rad)",
-            "gray",
-            OUTPUT_DIR / SUBDIRS["frames"] / f"0_step{k}.png",
+            np.where(APERTURE, intensity, np.nan),
+            "Fizeau frame with carrier", "gray",
+            OUTPUT_DIR / SUBDIRS["frames"] / "0_ftt.png",
             "Intensity", vmin=0, vmax=1
         )
 
-    wrapped, unwrapped = reconstruct_phase(frames)
-    rec_opd = phase_to_opd(unwrapped)
+        CARRIER_PX = 14
+
+        wrapped, unwrapped = reconstruct_ftt(intensity, CARRIER_PX)
+
+    rec_opd = unwrapped * WAVELENGTH / (2 * np.pi)
     metrics, rec_c, diff = compare_surfaces(opd, rec_opd)
 
     save_surface_3d(

@@ -34,20 +34,23 @@ RANDOM_SEED = 42 # Сид для воспроизводимости шерохо
 # Параметры тестовой поверхности
 PARAMS = {
     "piston": 0.0, # Смещение, нм
-    "tilt_x": -3.00, # Наклон по X, волны
+    "tilt_x": -6.00, # Наклон по X, волны
     "tilt_y": 0.00, # Наклон по Y, волны
     "power": 0.00, # Сферическая ошибка, волны
     "astigmatism": 0.00, # Астигматизм, волны
     "coma": 0.00, # Кома, волны
     "defect": 0.00, # Центральный дефект, нм
-    "roughness": 0.00, # Шероховатость RMS, нм
+    "roughness": 5.00, # Шероховатость RMS, нм
     "roughness_scale": 0.25, # Масштаб шероховатости, мм
     "waviness": 0.0, # Волнистость, нм
     "waviness_frequency": 5.0, # Число периодов по апертуре
-    "scratch_depth": 0.0, # Глубина царапин, нм
+    "scratch_depth": 5.0, # Глубина царапин, нм
     "scratch_angle": 30.0, # Угол царапин, градусы
     "pits_depth": 0.0, # Глубина питтингов, нм
 }
+
+#FTT
+CARRIER_PX = 13
 
 #PSI
 PHASE_SHIFTS = [0.0, np.pi / 2, np.pi, 3 * np.pi / 2]
@@ -299,8 +302,6 @@ def pipeline():
             OUTPUT_DIR / SUBDIRS["frames"] / "0_ftt.png",
             "Intensity", vmin=0, vmax=1
         )
-
-        CARRIER_PX = 14
 
         wrapped, unwrapped = reconstruct_ftt(intensity, CARRIER_PX)
 

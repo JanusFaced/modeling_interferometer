@@ -1,3 +1,4 @@
+import math
 import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
@@ -7,10 +8,6 @@ from pathlib import Path
 
 matplotlib.use("Agg")
 
-# ---------------------------------------------------------------------
-# Настройки и сетка
-# ---------------------------------------------------------------------
-
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 
 SUBDIRS = {
@@ -19,6 +16,7 @@ SUBDIRS = {
     "frames": "04_interferogram",
     "statistics": "05_statistics",
     "reconstructed": "06_reconstructed",
+    "zernike": "06b_zernike",
     "difference": "07_difference",
     "comparison": "08_comparison",
 }
@@ -88,25 +86,17 @@ FX, FY = np.meshgrid(fx, fy)
 FREQUENCY_SQUARED = FX**2 + FY**2
 RAW_SPECTRUM = np.fft.fft2(RAW_NOISE)
 
-
-# ---------------------------------------------------------------------
-# Сохранение результатов
-# ---------------------------------------------------------------------
-
 def ensure_dir(path):
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     return path
-
 
 def create_output_folders():
     ensure_dir(OUTPUT_DIR)
     for subdir in SUBDIRS.values():
         ensure_dir(OUTPUT_DIR / subdir)
 
-
-def save_image(data, title, filename, cmap="gray", label="",
-               vmin=None, vmax=None):
+def save_image(data, title, filename, cmap="gray", label="", vmin=None, vmax=None):
     fig, ax = plt.subplots(figsize=(6, 5))
     im = ax.imshow(
         data,
@@ -123,7 +113,6 @@ def save_image(data, title, filename, cmap="gray", label="",
         bbox_inches="tight",
     )
     plt.close(fig)
-
 
 def save_surface_3d(data, title, cmap, filepath):
     filepath = Path(filepath)
@@ -146,7 +135,6 @@ def save_surface_3d(data, title, cmap, filepath):
     fig.savefig(filepath, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
-
 def save_map(data, title, cmap, filepath, label, vmin=None, vmax=None):
     filepath = Path(filepath)
     ensure_dir(filepath.parent)
@@ -168,12 +156,10 @@ def save_map(data, title, cmap, filepath, label, vmin=None, vmax=None):
     fig.savefig(filepath, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
-
 def save_text(text, filepath):
     filepath = Path(filepath)
     ensure_dir(filepath.parent)
     filepath.write_text(text, encoding="utf-8")
-
 
 def save_profile(curves, title, filename):
     fig, ax = plt.subplots(figsize=(7, 4))
@@ -189,23 +175,14 @@ def save_profile(curves, title, filename):
     )
     plt.close(fig)
 
-
-# ---------------------------------------------------------------------
-# Поверхность и синтетическая интерферограмма
-# ---------------------------------------------------------------------
-
 def generate_roughness(amplitude_nm, correlation_mm):
     correlation_m = correlation_mm * 1e-3
-    filter_mask = np.exp(
-        -2 * np.pi**2 * correlation_m**2 * FREQUENCY_SQUARED
-    )
+    filter_mask = np.exp(-2 * np.pi**2 * correlation_m**2 * FREQUENCY_SQUARED)
     filtered = np.fft.ifft2(RAW_SPECTRUM * filter_mask).real
-
     values = filtered[APERTURE]
     rms = np.sqrt(np.mean(values**2))
     if rms > 0:
         filtered /= rms
-
     return amplitude_nm * 1e-9 * filtered
 
 
@@ -258,7 +235,6 @@ def make_test_surface(p):
     )
     return np.where(APERTURE, surface, 0.0)
 
-
 def imitation_fizo(reference, test_surface):
     opd = 2 * (test_surface - reference)
     phase = 2 * np.pi * opd / WAVELENGTH
@@ -285,7 +261,6 @@ def estimate_carrier_and_bandwidth(
     if not aperture.any():
         raise ValueError("Апертура пуста.")
 
-    # Убираем фон внутри апертуры и обнуляем область снаружи.
     centered = np.zeros_like(frame)
     centered[aperture] = frame[aperture] - frame[aperture].mean()
 
@@ -297,10 +272,8 @@ def estimate_carrier_and_bandwidth(
     fy = np.fft.fftshift(np.fft.fftfreq(h) * h)
     FX, FY = np.meshgrid(fx, fy)
 
-    # Сглаживание помогает не выбирать отдельный шумовой пик.
     search_image = gaussian_filter(magnitude, sigma=smooth_sigma)
 
-    # Исключаем центр спектра, где находится нулевая составляющая.
     outside_dc = FX**2 + FY**2 > dc_exclusion_px**2
     search_image[~outside_dc] = 0
 
@@ -308,8 +281,6 @@ def estimate_carrier_and_bandwidth(
     kx = float(fx[peak_x])
     ky = float(fy[peak_y])
 
-    # Радиус поиска ограничиваем, чтобы не захватить сопряжённую полосу
-    # или центральную составляющую.
     distance_to_dc = np.hypot(kx, ky)
     limit = min(distance_to_dc * 0.45, min(h, w) * 0.25)
 
@@ -322,8 +293,6 @@ def estimate_carrier_and_bandwidth(
     radius = np.hypot(FX - kx, FY - ky)
     inside = radius <= limit
 
-    # Энергия — квадрат амплитуды. Берём радиус, содержащий заданную
-    # долю энергии вокруг найденного пика.
     r = radius[inside]
     power = magnitude[inside] ** 2
 
@@ -339,10 +308,6 @@ def estimate_carrier_and_bandwidth(
     bandwidth_px = float(max(1.0, edges[min(index + 1, len(edges) - 1)]))
 
     return (kx, ky), bandwidth_px
-
-# ---------------------------------------------------------------------
-# Фурье-реконструкция круглого кадра
-# ---------------------------------------------------------------------
 
 def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
 
@@ -363,10 +328,8 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
 
     h, w = frame.shape
 
-    # На случай входного кадра с NaN/inf: заменяем их нулями.
     frame = np.nan_to_num(frame, nan=0.0, posinf=0.0, neginf=0.0)
 
-    # Вычитание среднего только внутри круглой апертуры.
     mean_inside = frame[APERTURE].mean()
     centered = np.zeros_like(frame)
     centered[APERTURE] = frame[APERTURE] - mean_inside
@@ -385,8 +348,6 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         label="I - mean",
     )
 
-    # Окно уменьшающего краевые артефакты не применяем:
-    # для круглой апертуры достаточно занулять область вне неё.
     F = np.fft.fftshift(np.fft.fft2(centered))
     spectrum = np.log10(np.abs(F) + 1e-12)
 
@@ -398,7 +359,6 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         label="log10|F|",
     )
 
-    # Координаты здесь — в пикселях сдвинутого спектра.
     fx_shifted = np.fft.fftshift(np.fft.fftfreq(w) * w)
     fy_shifted = np.fft.fftshift(np.fft.fftfreq(h) * h)
     FX_shifted, FY_shifted = np.meshgrid(fx_shifted, fy_shifted)
@@ -429,7 +389,6 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         label="log10|F|",
     )
 
-    # Восстановление комплексного поля.
     analytic = np.fft.ifft2(np.fft.ifftshift(filtered_spectrum))
 
     save_image(
@@ -450,7 +409,6 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         vmax=np.pi,
     )
 
-    # Убираем известный наклон несущей.
     yy, xx = np.indices((h, w))
     carrier_map = 2 * np.pi * (kx * xx / w + ky * yy / h)
     wrapped = np.angle(np.exp(1j * (phase_raw - carrier_map)))
@@ -465,8 +423,6 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         vmax=np.pi,
     )
 
-    # Разворачиваем только внутри апертуры.
-    # Маска не даёт алгоритму считать область вне круглой апертуры данными.
     phase_masked = np.ma.array(wrapped, mask=~APERTURE)
     unwrapped = unwrap_phase(phase_masked).filled(np.nan)
 
@@ -488,15 +444,8 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
         f"{calculation_name}/s8_profile",
     )
 
-    # Из фазы получаем OPD. Для отражательной поверхности высота
-    # будет OPD / 2, если именно высота, а не OPD нужна на выходе.
     rec_opd = unwrapped * WAVELENGTH / (2 * np.pi)
     return rec_opd
-
-
-# ---------------------------------------------------------------------
-# Сравнение и запуск
-# ---------------------------------------------------------------------
 
 def compare_surfaces(true_opd, rec_opd):
     true_c = true_opd - np.mean(true_opd[APERTURE])
@@ -522,6 +471,76 @@ def compare_surfaces(true_opd, rec_opd):
         "correlation": np.corrcoef(true_vals, rec_vals)[0, 1],
     }
     return metrics, diff
+
+def zernike_nm(n, m, rho, theta):
+
+    if n < 0 or abs(m) > n or (n - abs(m)) % 2:
+        raise ValueError("Недопустимая пара индексов (n, m).")
+
+    ma = abs(m)
+    radial = np.zeros_like(rho, dtype=float)
+
+    for s in range((n - ma) // 2 + 1):
+        coeff = (
+            (-1) ** s
+            * math.factorial(n - s)
+            / (
+                math.factorial(s)
+                * math.factorial((n + ma) // 2 - s)
+                * math.factorial((n - ma) // 2 - s)
+            )
+        )
+        radial += coeff * rho ** (n - 2 * s)
+
+    if m == 0:
+        norm = math.sqrt(n + 1)
+        angular = np.ones_like(theta)
+    elif m > 0:
+        norm = math.sqrt(2 * (n + 1))
+        angular = np.cos(m * theta)
+    else:
+        norm = math.sqrt(2 * (n + 1))
+        angular = np.sin(ma * theta)
+
+    return norm * radial * angular
+
+def fit_zernike(surface, aperture, modes):
+
+    surface = np.asarray(surface, dtype=float)
+    aperture = np.asarray(aperture, dtype=bool)
+
+    if surface.shape != aperture.shape:
+        raise ValueError("surface и aperture должны иметь одинаковую форму.")
+
+    h, w = surface.shape
+    yy, xx = np.indices((h, w))
+    iy, ix = np.nonzero(aperture)
+
+    if len(ix) == 0:
+        raise ValueError("Апертура пуста.")
+
+    cx, cy = ix.mean(), iy.mean()
+    radius = np.sqrt((ix - cx) ** 2 + (iy - cy) ** 2).max()
+
+    x = (xx - cx) / radius
+    y = (cy - yy) / radius
+    rho = np.hypot(x, y)
+    theta = np.arctan2(y, x)
+
+    valid = aperture & (rho <= 1.0) & np.isfinite(surface)
+
+    A = np.column_stack([
+        zernike_nm(n, m, rho[valid], theta[valid])
+        for n, m in modes
+    ])
+    values = surface[valid]
+
+    coeffs, *_ = np.linalg.lstsq(A, values, rcond=None)
+
+    reconstructed = np.full_like(surface, np.nan, dtype=float)
+    reconstructed[valid] = A @ coeffs
+
+    return dict(zip(modes, coeffs)), reconstructed
 
 def pipeline():
 
@@ -559,6 +578,8 @@ def pipeline():
 
         tilt_x, tilt_y = tilt_puck[0], tilt_puck[1]
 
+        print(f" ______ Замеры с наклонами по X = {tilt_x} и по Y = {tilt_y} ______")
+
         tilt_surface["tilt_x"] = tilt_x
         tilt_surface["tilt_y"] = tilt_y
 
@@ -577,6 +598,8 @@ def pipeline():
         )
 
         CARRIER_PX, BANDWIDTH_PX = estimate_carrier_and_bandwidth(intensity, APERTURE)
+
+        print("CARRIER_PX = ", CARRIER_PX, " | BANDWIDTH_PX = ", BANDWIDTH_PX)
 
         rec_opd = reconstruct_ftt(
             intensity,
@@ -602,9 +625,26 @@ def pipeline():
             "OPD error (nm)",
         )
 
+        modes = [
+            (0, 0),
+            (1, -1), (1, 1),
+            (2, -2), (2, 0), (2, 2),
+        ]
+
+        coeffs, fitted = fit_zernike(rec_opd, APERTURE, modes)
+
+        for mode, value in coeffs.items():
+            print(f"Z{mode}: {value} nm")
+
+        save_surface_3d(
+            fitted,
+            "Fitted zernike",
+            "plasma",
+            OUTPUT_DIR / SUBDIRS["zernike"] / f"0_x{tilt_x}_y{tilt_y}.png",
+        )
+
         report = (
-            "\n--- Сравнение синтетической поверхности "
-            "с восстановленной ---\n"
+            "\nСравнение синтетической поверхности с восстановленной\n"
             f"rms у синтетической = {metrics['rms_true_nm']} nm\n"
             f"rms у восстановленной = {metrics['rms_rec_nm']} nm\n"
             f"rms у разницы = {metrics['rms_diff_nm']} nm\n"
@@ -617,14 +657,11 @@ def pipeline():
         print(report)
         save_text(report, OUTPUT_DIR / SUBDIRS["comparison"] / f"0_x{tilt_x}_y{tilt_y}.txt")
 
-
 def main():
     create_output_folders()
     pipeline()
     print(f"Все результаты сохранены в: {OUTPUT_DIR}")
 
-
-if __name__ == "__main__":
-    main()
+main()
 
 

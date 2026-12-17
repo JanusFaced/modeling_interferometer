@@ -1,11 +1,11 @@
 import numpy as np
 import matplotlib
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-from pathlib import Path
 from skimage.restoration import unwrap_phase
+from scipy.ndimage import gaussian_filter
+from pathlib import Path
 
+matplotlib.use("Agg")
 
 # ---------------------------------------------------------------------
 # Настройки и сетка
@@ -29,26 +29,21 @@ N = 480                      # размер кадра N x N
 PLOT_STEP = 1
 RANDOM_SEED = 42
 
-# При tilt_x = -6 поверхность создаёт около -12 периодов
-# фазовой несущей по ширине всего кадра.
-CARRIER_PX = (-12.0, 0.0)    # (kx, ky), в пикселях спектра
-BANDWIDTH_PX = 5.0           # радиус боковой полосы в пикселях спектра
-
 PARAMS = {
-    "piston": 0.0,               # нм
-    "tilt_x": 0.0,               # волны
-    "tilt_y": 0.0,               # волны
-    "power": 0.0,                # волны
-    "astigmatism": 0.0,          # волны
-    "coma": 0.0,                 # волны
-    "defect": 0.0,               # нм
-    "roughness": 1.20,           # RMS, нм
-    "roughness_scale": 0.00,     # мм
-    "waviness": 0.0,             # нм
-    "waviness_frequency": 0.0,   # периодов по апертуре
-    "scratch_depth": 0.0,        # нм
-    "scratch_angle": 0.0,        # градусы
-    "pits_depth": 0.0,           # нм
+    "piston": 0.0,
+    "tilt_x": 0.0,
+    "tilt_y": 0.0,
+    "power": 0.0,
+    "astigmatism": 0.0,
+    "coma": 0.0,
+    "defect": 0.0,
+    "roughness": 0.10,
+    "roughness_scale": 0.00,
+    "waviness": 0.0,
+    "waviness_frequency": 0.0,
+    "scratch_depth": 0.0,
+    "scratch_angle": 0.0,
+    "pits_depth": 0.0,
 }
 
 DEFECT_WIDTH = 0.12
@@ -267,10 +262,82 @@ def imitation_fizo(reference, test_surface):
     opd = 2 * (test_surface - reference)
     phase = 2 * np.pi * opd / WAVELENGTH
     intensity = np.abs(1 + np.exp(1j * phase))**2 / 4
-
-    # Важно: для изображения вне апертуры используем ноль, не NaN.
     return np.where(APERTURE, intensity, 0.0)
 
+def estimate_carrier_and_bandwidth(
+        frame,
+        aperture,
+        dc_exclusion_px=3.0,
+        smooth_sigma=1.0,
+        energy_fraction=0.95,
+        max_bandwidth_px=None,
+    ):
+
+    frame = np.asarray(frame, dtype=float)
+    aperture = np.asarray(aperture, dtype=bool)
+
+    if frame.shape != aperture.shape:
+        raise ValueError("frame и aperture должны иметь одинаковую форму.")
+
+    frame = np.nan_to_num(frame, nan=0.0, posinf=0.0, neginf=0.0)
+
+    if not aperture.any():
+        raise ValueError("Апертура пуста.")
+
+    # Убираем фон внутри апертуры и обнуляем область снаружи.
+    centered = np.zeros_like(frame)
+    centered[aperture] = frame[aperture] - frame[aperture].mean()
+
+    spectrum = np.fft.fftshift(np.fft.fft2(centered))
+    magnitude = np.abs(spectrum)
+
+    h, w = frame.shape
+    fx = np.fft.fftshift(np.fft.fftfreq(w) * w)
+    fy = np.fft.fftshift(np.fft.fftfreq(h) * h)
+    FX, FY = np.meshgrid(fx, fy)
+
+    # Сглаживание помогает не выбирать отдельный шумовой пик.
+    search_image = gaussian_filter(magnitude, sigma=smooth_sigma)
+
+    # Исключаем центр спектра, где находится нулевая составляющая.
+    outside_dc = FX**2 + FY**2 > dc_exclusion_px**2
+    search_image[~outside_dc] = 0
+
+    peak_y, peak_x = np.unravel_index(np.argmax(search_image), search_image.shape)
+    kx = float(fx[peak_x])
+    ky = float(fy[peak_y])
+
+    # Радиус поиска ограничиваем, чтобы не захватить сопряжённую полосу
+    # или центральную составляющую.
+    distance_to_dc = np.hypot(kx, ky)
+    limit = min(distance_to_dc * 0.45, min(h, w) * 0.25)
+
+    if max_bandwidth_px is not None:
+        limit = min(limit, float(max_bandwidth_px))
+
+    if limit <= 0:
+        raise ValueError("Не удалось определить допустимый радиус полосы.")
+
+    radius = np.hypot(FX - kx, FY - ky)
+    inside = radius <= limit
+
+    # Энергия — квадрат амплитуды. Берём радиус, содержащий заданную
+    # долю энергии вокруг найденного пика.
+    r = radius[inside]
+    power = magnitude[inside] ** 2
+
+    bins = np.arange(0, int(np.ceil(limit)) + 2)
+    radial_power, edges = np.histogram(r, bins=bins, weights=power)
+    cumulative = np.cumsum(radial_power)
+
+    if cumulative[-1] <= 0:
+        raise ValueError("В найденной области нет спектральной энергии.")
+
+    target = energy_fraction * cumulative[-1]
+    index = np.searchsorted(cumulative, target)
+    bandwidth_px = float(max(1.0, edges[min(index + 1, len(edges) - 1)]))
+
+    return (kx, ky), bandwidth_px
 
 # ---------------------------------------------------------------------
 # Фурье-реконструкция круглого кадра
@@ -446,17 +513,15 @@ def compare_surfaces(true_opd, rec_opd):
     }
     return metrics, diff
 
-
 def pipeline():
-    reference = np.zeros_like(X)
 
     norm_surface = PARAMS.copy()
-    norm_surface["tilt_x"] = 0.0
-    norm_surface["tilt_y"] = 0.0
 
     tilt_surface = PARAMS.copy()
     tilt_surface["tilt_x"] = -6.0
-    tilt_surface["tilt_y"] = 0.0
+    tilt_surface["tilt_y"] = 6.0
+
+    reference = np.zeros_like(X)
 
     norm_test_surface = make_test_surface(norm_surface)
     tilt_test_surface = make_test_surface(tilt_surface)
@@ -484,6 +549,8 @@ def pipeline():
         vmin=0,
         vmax=1,
     )
+
+    CARRIER_PX, BANDWIDTH_PX = estimate_carrier_and_bandwidth(intensity, APERTURE)
 
     rec_opd = reconstruct_ftt(
         intensity,

@@ -23,22 +23,23 @@ SUBDIRS = {
     "comparison": "08_comparison",
 }
 
-WAVELENGTH = 632.8e-9       # длина волны, м
-DIAMETER = 20e-3             # диаметр апертуры, м
-N = 480                      # размер кадра N x N
+WAVELENGTH = 632.8e-9
+N = 480
 PLOT_STEP = 1
 RANDOM_SEED = 42
+
+DIAMETER = 0.100
 
 PARAMS = {
     "piston": 0.0,
     "tilt_x": 0.0,
     "tilt_y": 0.0,
-    "power": 0.0,
-    "astigmatism": 0.0,
-    "coma": 0.0,
+    "power": 0.01,
+    "astigmatism": 0.05,
+    "coma": 0.01,
     "defect": 0.0,
     "roughness": 0.10,
-    "roughness_scale": 0.00,
+    "roughness_scale": 0.30,
     "waviness": 0.0,
     "waviness_frequency": 0.0,
     "scratch_depth": 0.0,
@@ -343,7 +344,10 @@ def estimate_carrier_and_bandwidth(
 # Фурье-реконструкция круглого кадра
 # ---------------------------------------------------------------------
 
-def reconstruct_ftt(frame, carrier_px, bandwidth_px):
+def reconstruct_ftt(frame, carrier_px, bandwidth_px, calculation_name):
+
+    ensure_dir(OUTPUT_DIR / "05_statistics" / calculation_name)
+
     frame = np.asarray(frame, dtype=float)
 
     if frame.shape != APERTURE.shape:
@@ -367,11 +371,17 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     centered = np.zeros_like(frame)
     centered[APERTURE] = frame[APERTURE] - mean_inside
 
-    save_image(frame, "0. Исходный кадр", "s0_frame", label="Интенсивность")
+    save_image(
+        frame,
+        "0. Исходный кадр",
+        f"{calculation_name}/s0_frame",
+        label="Интенсивность"
+    )
+    
     save_image(
         np.where(APERTURE, centered, np.nan),
         "1. Кадр без среднего внутри апертуры",
-        "s1_centered",
+        f"{calculation_name}/s1_centered",
         label="I - mean",
     )
 
@@ -383,7 +393,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         spectrum,
         f"2. Спектр log10|F|, несущая около ({kx:g}, {ky:g})",
-        "s2_spectrum",
+        f"{calculation_name}/s2_spectrum",
         cmap="magma",
         label="log10|F|",
     )
@@ -405,7 +415,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         sideband_mask.astype(float),
         "3. Круглая маска боковой полосы",
-        "s3_mask",
+        f"{calculation_name}/s3_mask",
         cmap="gray",
         label="0/1",
     )
@@ -414,7 +424,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         np.log10(np.abs(filtered_spectrum) + 1e-12),
         "3b. Спектр после выделения боковой полосы",
-        "s3b_masked_spectrum",
+        f"{calculation_name}/s3b_masked_spectrum",
         cmap="magma",
         label="log10|F|",
     )
@@ -425,7 +435,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         np.where(APERTURE, np.abs(analytic), np.nan),
         "4. Амплитуда выделенной компоненты",
-        "s4_amplitude",
+        f"{calculation_name}/s4_amplitude",
         label="|analytic|",
     )
 
@@ -433,7 +443,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         np.where(APERTURE, phase_raw, np.nan),
         "5. Фаза с несущей",
-        "s5_phase_raw",
+        f"{calculation_name}/s5_phase_raw",
         cmap="twilight",
         label="рад",
         vmin=-np.pi,
@@ -448,7 +458,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         np.where(APERTURE, wrapped, np.nan),
         "6. Фаза поверхности (обёрнутая)",
-        "s6b_wrapped",
+        f"{calculation_name}/s6b_wrapped",
         cmap="twilight",
         label="рад",
         vmin=-np.pi,
@@ -463,7 +473,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
     save_image(
         unwrapped,
         "7. Развёрнутая фаза",
-        "s7_unwrapped",
+        f"{calculation_name}/s7_unwrapped",
         label="рад",
     )
 
@@ -475,7 +485,7 @@ def reconstruct_ftt(frame, carrier_px, bandwidth_px):
             "фаза поверхности": unwrapped[mid],
         },
         "Профиль центральной строки",
-        "s8_profile",
+        f"{calculation_name}/s8_profile",
     )
 
     # Из фазы получаем OPD. Для отражательной поверхности высота
@@ -516,17 +526,10 @@ def compare_surfaces(true_opd, rec_opd):
 def pipeline():
 
     norm_surface = PARAMS.copy()
-
     tilt_surface = PARAMS.copy()
-    tilt_surface["tilt_x"] = -6.0
-    tilt_surface["tilt_y"] = 6.0
-
+    
     reference = np.zeros_like(X)
-
     norm_test_surface = make_test_surface(norm_surface)
-    tilt_test_surface = make_test_surface(tilt_surface)
-
-    intensity = imitation_fizo(reference, tilt_test_surface)
 
     save_surface_3d(
         reference,
@@ -540,55 +543,79 @@ def pipeline():
         "plasma",
         OUTPUT_DIR / SUBDIRS["test"] / "0.png",
     )
-    save_map(
-        np.where(APERTURE, intensity, np.nan),
-        "Fizeau frame with carrier",
-        "gray",
-        OUTPUT_DIR / SUBDIRS["frames"] / "0_ftt.png",
-        "Intensity",
-        vmin=0,
-        vmax=1,
-    )
 
-    CARRIER_PX, BANDWIDTH_PX = estimate_carrier_and_bandwidth(intensity, APERTURE)
+    combi = [
+        (0, 3),
+        (0, -3),
+        (3, 0),
+        (-3, 0),
+        (2.5, 2.5),
+        (-2.5, -2.5),
+        (2.5, -2.5),
+        (-2.5, 2.5),        
+    ]
 
-    rec_opd = reconstruct_ftt(
-        intensity,
-        carrier_px=CARRIER_PX,
-        bandwidth_px=BANDWIDTH_PX,
-    )
+    for tilt_puck in combi:
 
-    save_surface_3d(
-        rec_opd,
-        "Reconstructed OPD",
-        "plasma",
-        OUTPUT_DIR / SUBDIRS["reconstructed"] / "0.png",
-    )
+        tilt_x, tilt_y = tilt_puck[0], tilt_puck[1]
 
-    metrics, diff = compare_surfaces(norm_test_surface, rec_opd)
+        tilt_surface["tilt_x"] = tilt_x
+        tilt_surface["tilt_y"] = tilt_y
 
-    save_map(
-        np.where(APERTURE, diff * 1e9, np.nan),
-        "Reconstruction error (rec - true)",
-        "RdBu_r",
-        OUTPUT_DIR / SUBDIRS["difference"] / "0.png",
-        "OPD error (nm)",
-    )
+        tilt_test_surface = make_test_surface(tilt_surface)
 
-    report = (
-        "\n--- Сравнение синтетической поверхности "
-        "с восстановленной ---\n"
-        f"rms у синтетической = {metrics['rms_true_nm']} nm\n"
-        f"rms у восстановленной = {metrics['rms_rec_nm']} nm\n"
-        f"rms у разницы = {metrics['rms_diff_nm']} nm\n"
-        f"pv у разницы = {metrics['pv_diff_nm']} nm\n"
-        f"error сравнения = {metrics['rel_error_percent']} %\n"
-        f"correlation двух поверхностей друг с другом "
-        f"= {metrics['correlation']}\n"
-    )
+        intensity = imitation_fizo(reference, tilt_test_surface)
 
-    print(report)
-    save_text(report, OUTPUT_DIR / SUBDIRS["comparison"] / "0.txt")
+        save_map(
+            np.where(APERTURE, intensity, np.nan),
+            "Fizeau frame with carrier",
+            "gray",
+            OUTPUT_DIR / SUBDIRS["frames"] / f"0_x{tilt_x}_y{tilt_y}.png",
+            "Intensity",
+            vmin=0,
+            vmax=1,
+        )
+
+        CARRIER_PX, BANDWIDTH_PX = estimate_carrier_and_bandwidth(intensity, APERTURE)
+
+        rec_opd = reconstruct_ftt(
+            intensity,
+            carrier_px=CARRIER_PX,
+            bandwidth_px=BANDWIDTH_PX,
+            calculation_name=f"x{tilt_x}_y{tilt_y}",
+        )
+
+        save_surface_3d(
+            rec_opd,
+            "Reconstructed OPD",
+            "plasma",
+            OUTPUT_DIR / SUBDIRS["reconstructed"] / f"0_x{tilt_x}_y{tilt_y}.png",
+        )
+
+        metrics, diff = compare_surfaces(norm_test_surface, rec_opd)
+
+        save_map(
+            np.where(APERTURE, diff * 1e9, np.nan),
+            "Reconstruction error (rec - true)",
+            "RdBu_r",
+            OUTPUT_DIR / SUBDIRS["difference"] / f"0_x{tilt_x}_y{tilt_y}.png",
+            "OPD error (nm)",
+        )
+
+        report = (
+            "\n--- Сравнение синтетической поверхности "
+            "с восстановленной ---\n"
+            f"rms у синтетической = {metrics['rms_true_nm']} nm\n"
+            f"rms у восстановленной = {metrics['rms_rec_nm']} nm\n"
+            f"rms у разницы = {metrics['rms_diff_nm']} nm\n"
+            f"pv у разницы = {metrics['pv_diff_nm']} nm\n"
+            f"error сравнения = {metrics['rel_error_percent']} %\n"
+            f"correlation двух поверхностей друг с другом "
+            f"= {metrics['correlation']}\n"
+        )
+
+        print(report)
+        save_text(report, OUTPUT_DIR / SUBDIRS["comparison"] / f"0_x{tilt_x}_y{tilt_y}.txt")
 
 
 def main():
